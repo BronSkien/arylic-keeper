@@ -60,13 +60,24 @@ off takes effect when they come on, as long as the override hasn't run out.
 `/api/status` returns, for example:
 
 ```json
-{"should_play": true, "reason": "Manual on until Sun 1:30 PM", "override": "on",
+{"state": "playing", "should_play": true, "reason": "Manual on until Sun 1:30 PM", "override": "on",
  "playing": true, "speakers_online": 2, "speakers": [{"name": "Foyer", "online": true, "playing": true, "source": "stream"}]}
 ```
 
-`should_play` is what the app wants (schedule or override); `playing` is whether a speaker
-is actually playing our music. To colour a button by status, have Companion poll
-`/api/status` and read `playing` (the Generic HTTP module's JSON options vary by version).
+`state` is the one to show on a button: `starting` (Play pressed, fading in), `playing`,
+`stopping` (Stop pressed, fading out), `stopped`, or `offline` (no speaker reachable).
+`should_play` is what the app wants (schedule or override); `override` is `on`, `off` or `none`.
+
+**Companion setup used at Field of Grace** (page 6, buttons 1/5–1/7):
+
+- A trigger, "Foyer Music status", runs `GET /api/status` every 2 seconds and saves the
+  reply in `$(custom:foyer_music_status)`. Each button press saves its reply there too.
+- Expression variables read it: `$(expression:foyer_music_state)` is
+  `jsonpath($(custom:foyer_music_status), '$.state')`, and
+  `$(expression:foyer_music_override)` reads `$.override` the same way.
+- Button feedbacks compare those as text, for example
+  `$(expression:foyer_music_state) == 'starting'`. Compare text, not true/false: Companion's
+  `jsonpath` doesn't hand back a usable true/false, so `== true` is always false.
 
 ## USB drive backup
 

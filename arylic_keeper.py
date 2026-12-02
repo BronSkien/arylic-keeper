@@ -797,7 +797,13 @@ def status_json():
                          "source": STATE.get("source_now", {}).get(s.ip)})
     playing = any(x["playing"] for x in speakers)
     online = any(x["online"] for x in speakers)
-    state = "playing" if playing else "offline" if not online else "starting" if play else "stopped"
+    # playing/stopped are settled; starting/stopping mean a fade (or a speaker's start-up) is under way.
+    if not online:
+        state = "offline"
+    elif playing:
+        state = "playing" if play else "stopping"
+    else:
+        state = "starting" if play else "stopped"
     return {"state": state, "should_play": play, "reason": reason, "override": ov["mode"] if ov else "none",
             "playing": playing,
             "speakers_online": sum(x["online"] for x in speakers), "speakers": speakers}
