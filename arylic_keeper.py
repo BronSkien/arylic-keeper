@@ -224,6 +224,19 @@ def wait_playing(ip, seconds):
     return DRY_RUN
 
 
+def wait_stopped(ip, seconds):
+    """Poll until the speaker no longer reports playing or loading."""
+    if DRY_RUN:
+        return True
+    end = time.time() + seconds
+    while time.time() < end:
+        st = api(ip, "getPlayerStatus")
+        if not (isinstance(st, dict) and st.get("status") in ("play", "load")):
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def internet_up(ip):
     info = api(ip, "getStatusEx")
     return not (isinstance(info, dict) and info.get("internet") == "0")
@@ -285,8 +298,19 @@ def fade_out(cfg, leader, members):
         ramp(targets, secs)
     send(leader.ip, "setPlayerCmd:stop")
     if secs > 0:
-        time.sleep(1)
+        # Only put the volume back once every speaker has really stopped: a stream can keep
+        # playing for a few seconds after the stop command, and it would come back at full volume.
+        for s, _, _ in targets:
+            if not wait_stopped(s.ip, 15):
+                send(s.ip, "setPlayerCmd:stop")
+                if not wait_stopped(s.ip, 5):
+                    log(f"  {s} still playing after stop; leaving its volume at 0")
+                    continue
+        time.sleep(1.5)
         for s, cur, _ in targets:
+            st = api(s.ip, "getPlayerStatus")
+            if isinstance(st, dict) and st.get("status") in ("play", "load"):
+                continue
             send(s.ip, f"setPlayerCmd:vol:{int(s.volume if s.volume is not None else cur)}")
 
 
@@ -352,6 +376,9 @@ def tick(cfg, speakers):
             if started:
                 log(f"{s} playing from {'the USB drive' if started == 'usb' else 'the internet stream'}")
                 ours[s.ip], playing_src[s.ip] = True, started
+                for m in members:  # so /api/status says "playing" now, not at the next poll
+                    m.status = dict(m.status or {}, status="play", mode="10" if started == "stream" else "11")
+                    ours[m.ip] = True
                 RETRY_AFTER.pop(s.ip, None)
             else:
                 RETRY_AFTER[s.ip] = now + 60
@@ -373,7 +400,9 @@ def tick(cfg, speakers):
             # The speaker drops the URL from Title once song metadata arrives, hence the "ours" flag.
             log(f"{s} {'stopped from control page' if manual_off else 'outside play hours'}, fading out")
             fade_out(cfg, s, members)
-            ours[s.ip] = False
+            for m in members:
+                ours[m.ip] = False
+                m.status = dict(m.status or {}, status="stop")
             save_state()
 
 
@@ -751,8 +780,11 @@ def status_json():
         speakers.append({"name": s.name, "ip": s.ip, "online": s.online,
                          "playing": bool(s.online and st == "play" and STATE.get("ours", {}).get(s.ip)),
                          "source": STATE.get("source_now", {}).get(s.ip)})
-    return {"should_play": play, "reason": reason, "override": ov["mode"] if ov else "none",
-            "playing": any(x["playing"] for x in speakers),
+    playing = any(x["playing"] for x in speakers)
+    online = any(x["online"] for x in speakers)
+    state = "playing" if playing else "offline" if not online else "starting" if play else "stopped"
+    return {"state": state, "should_play": play, "reason": reason, "override": ov["mode"] if ov else "none",
+            "playing": playing,
             "speakers_online": sum(x["online"] for x in speakers), "speakers": speakers}
 
 
