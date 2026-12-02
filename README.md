@@ -1,0 +1,59 @@
+# Foyer Music (arylic-keeper)
+
+Keeps Arylic S10+ speakers plug-and-play. When a speaker is powered on, it plays the
+station on schedule, in sync with the other speakers, with fades in and out.
+
+- **Control page:** `http://SERVER:8090`. Play now, Stop for today, Back to schedule.
+- **Settings page:** `http://SERVER:8090/settings`. Station, speakers, volumes, schedule,
+  fades, USB backup. Saving applies straight away with no restart.
+- Settings live in `/data/config.json`; Play/Stop overrides live in `/data/state.json`.
+
+## Install on ZimaOS (compose only)
+
+1. ZimaOS dashboard → App Store → **Custom Install** (the `+`) → **Import**.
+2. Paste the whole of [`docker-compose.yml`](docker-compose.yml) → **Install**.
+   It pulls `ghcr.io/bronskien/arylic-keeper:latest`; there are no files to copy.
+3. Open `http://ZIMA-IP:8090/settings`, add the speakers (name, IP, volume) and save.
+
+Settings are kept in `/DATA/AppData/arylic-keeper/data` and survive updates and reinstalls.
+For a different port, change both `8090`s in the compose file before installing.
+
+The Zima box must be able to reach the speakers' network. **Run only one copy per set of
+speakers**; two copies would fight over them.
+
+## Updating
+
+1. Change `arylic_keeper.py` and push to `main`. GitHub Actions builds a new image
+   (amd64 and arm64) and publishes it as `latest`, in about two minutes.
+2. On the Zima box, restart the app (or open its settings and press Save). The compose
+   uses `pull_policy: always`, so it pulls the new image when the container is recreated.
+   From a terminal, `docker compose pull && docker compose up -d` in the app folder, or
+   `docker pull ghcr.io/bronskien/arylic-keeper:latest` then restart, does the same.
+
+Speaker settings are not affected by updates.
+
+## USB drive backup
+
+Settings → Music → **Play from** has three choices:
+
+- **Internet stream only**
+- **Internet stream, USB drive as backup** (default). If the speaker reports no internet, or
+  the station won't start within about 12 seconds, it plays the USB drive instead. Every
+  5 minutes it checks whether the internet is back, and if so fades back to the station.
+- **USB drive only**
+
+Put the music in a folder called `music` on a FAT32 or exFAT flash drive, plugged into the
+**first** speaker in the list (the group leader); the others play it in sync. The speaker
+indexes every song on the drive, so keep only the music you want on it.
+
+**Without the server at all:** short-press the speaker's mode button to step through its
+inputs to USB. Long-press is standby.
+
+## Notes
+
+- **Time zone:** US Eastern with daylight saving (`TZ` in the compose file). If the
+  schedule is off by hours, check that line.
+- **Logs:** ZimaOS dashboard → app → Logs, or `docker logs -f arylic-keeper`.
+- **Testing on a Mac:** `python3 arylic_keeper.py --dry-run` prints what it would send to
+  the speakers without sending it. It needs only Python 3, no packages.
+- **Speaker IPs:** reserve them on the router (DHCP reservation) so they never change.

@@ -1,0 +1,28 @@
+name: arylic-keeper
+services:
+  arylic-keeper:
+    image: ghcr.io/bronskien/arylic-keeper:latest
+    pull_policy: always
+    container_name: arylic-keeper
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TZ: "EST5EDT,M3.2.0,M11.1.0"
+      ARYLIC_KEEPER_CONFIG: /data/config.json
+      ARYLIC_KEEPER_PORT: "8090"
+    volumes:
+      - /DATA/AppData/arylic-keeper/data:/data
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: arylic-keeper
+  title:
+    en_us: Foyer Music
+  category: Media
+  author: Field of Grace
+  developer: Field of Grace
+  icon: https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons@main/png/radio.png
+  index: /
+  port_map: "8090"
+  scheme: http
