@@ -275,6 +275,7 @@ def fade_in(cfg, leader, members, stream):
     """Start silent, wait for audio, then bring each speaker up to its volume. Returns the source started."""
     secs = float(cfg.get("fade_in_seconds", 6))
     for s in members:
+        PENDING_VOLUME.pop(s.ip, None)
         send(s.ip, "setPlayerCmd:vol:0" if secs > 0 else f"setPlayerCmd:vol:{int(s.volume or 50)}")
     started = start_source(cfg, leader.ip, stream)
     targets = [(s, 0, int(s.volume if s.volume is not None else 50)) for s in members]
@@ -297,21 +298,34 @@ def fade_out(cfg, leader, members):
     if secs > 0:
         ramp(targets, secs)
     send(leader.ip, "setPlayerCmd:stop")
+    for s, _, _ in targets:
+        if not wait_stopped(s.ip, 10):
+            send(s.ip, "setPlayerCmd:stop")
     if secs > 0:
-        # Only put the volume back once every speaker has really stopped: a stream can keep
-        # playing for a few seconds after the stop command, and it would come back at full volume.
-        for s, _, _ in targets:
-            if not wait_stopped(s.ip, 15):
-                send(s.ip, "setPlayerCmd:stop")
-                if not wait_stopped(s.ip, 5):
-                    log(f"  {s} still playing after stop; leaving its volume at 0")
-                    continue
-        time.sleep(1.5)
+        # Leave the volume at 0. These speakers report "stopped" while the stream is still
+        # audibly draining, so putting the volume back now brings the music back at full level.
+        # tick() puts it back RESTORE_DELAY seconds later if the speaker is still quiet; the next
+        # fade-in starts from 0 regardless.
+        due = time.time() + RESTORE_DELAY
         for s, cur, _ in targets:
-            st = api(s.ip, "getPlayerStatus")
-            if isinstance(st, dict) and st.get("status") in ("play", "load"):
-                continue
-            send(s.ip, f"setPlayerCmd:vol:{int(s.volume if s.volume is not None else cur)}")
+            PENDING_VOLUME[s.ip] = (due, int(s.volume if s.volume is not None else cur))
+
+
+RESTORE_DELAY = 30
+PENDING_VOLUME = {}  # ip -> (when, volume): volume to put back after a fade-out
+
+
+def restore_pending_volumes(speakers):
+    now = time.time()
+    for s in speakers:
+        due = PENDING_VOLUME.get(s.ip)
+        if not due or not s.online or now < due[0]:
+            continue
+        if (s.status or {}).get("status") in ("play", "load"):
+            PENDING_VOLUME.pop(s.ip)  # something else is playing now; leave its volume alone
+            continue
+        send(s.ip, f"setPlayerCmd:vol:{due[1]}")
+        PENDING_VOLUME.pop(s.ip)
 
 
 def tick(cfg, speakers):
@@ -340,6 +354,7 @@ def tick(cfg, speakers):
     online = [s for s in speakers if s.online]
     if not online:
         return
+    restore_pending_volumes(online)
 
     # 2. Grouping: everyone joins the leader when the leader is up
     group = cfg.get("group", True) and len(speakers) > 1
