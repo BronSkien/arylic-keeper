@@ -61,6 +61,7 @@ DEFAULT_CONFIG = {
 }
 
 RETRY_AFTER = {}  # speaker ip -> time before which we don't try starting again
+SWITCH_AFTER = {}  # speaker ip -> time before which we don't retry a failed Hype/Radio switch
 CFG = {}        # live config; replaced as a whole when Settings are saved
 SPEAKERS = []   # live Speaker objects built from CFG
 
@@ -252,9 +253,25 @@ def play_usb(cfg, ip):
     return wait_playing(ip, 8)
 
 
-def start_source(cfg, ip, stream):
-    """Start the configured source. Returns 'stream', 'usb', or None if nothing would play."""
-    source = cfg.get("source", "stream")
+def wanted_kind():
+    """'usb' or 'stream' when a Play button asked for a particular source (Hype / Radio), else None."""
+    ov = STATE.get("override") or {}
+    return ov.get("source") if ov.get("mode") == "on" and ov.get("source") in ("usb", "stream") else None
+
+
+def source_for(cfg, kind):
+    """The source setting to start with: Hype forces the USB drive; Radio uses the stream (keeping
+    the USB backup if Settings has it); no request uses Settings as is."""
+    if kind == "usb":
+        return "usb"
+    if kind == "stream":
+        return "stream_usb" if cfg.get("source") == "stream_usb" else "stream"
+    return cfg.get("source", "stream")
+
+
+def start_source(cfg, ip, stream, source=None):
+    """Start a source. Returns 'stream', 'usb', or None if nothing would play."""
+    source = source or cfg.get("source", "stream")
     if source in ("stream", "stream_usb"):
         if source == "stream_usb" and not internet_up(ip):
             log(f"  speaker {ip} reports no internet, using the USB drive")
@@ -271,13 +288,15 @@ def start_source(cfg, ip, stream):
     return None
 
 
-def fade_in(cfg, leader, members, stream):
-    """Start silent, wait for audio, then bring each speaker up to its volume. Returns the source started."""
+def fade_in(cfg, leader, members, stream, source=None):
+    """Start silent, wait for audio, then bring each speaker up to its volume. Returns the source started.
+    Only the leader is told what to play; grouped members play what the leader sends them, so a
+    shuffled USB drive on the leader gives every speaker the same track."""
     secs = float(cfg.get("fade_in_seconds", 6))
     for s in members:
         PENDING_VOLUME.pop(s.ip, None)
         send(s.ip, "setPlayerCmd:vol:0" if secs > 0 else f"setPlayerCmd:vol:{int(s.volume or 50)}")
-    started = start_source(cfg, leader.ip, stream)
+    started = start_source(cfg, leader.ip, stream, source)
     targets = [(s, 0, int(s.volume if s.volume is not None else 50)) for s in members]
     if started and secs > 0:
         ramp(targets, secs)
@@ -376,6 +395,16 @@ def tick(cfg, speakers):
     ours = STATE.setdefault("ours", {})        # speakers we started, so we only ever stop our own music
     playing_src = STATE.setdefault("source_now", {})  # what we started on each: "stream" or "usb"
     now = time.time()
+    kind = wanted_kind()  # Hype ("usb") or Radio ("stream") button, if one was pressed
+    source = source_for(cfg, kind)
+
+    def mark_started(s, members, started):
+        ours[s.ip], playing_src[s.ip] = True, started
+        for m in members:  # so /api/status says "playing" now, not at the next poll
+            m.status = dict(m.status or {}, status="play", mode="10" if started == "stream" else "11")
+            ours[m.ip] = True
+            playing_src[m.ip] = started
+
     for s in drive:
         members = online if (group and s is leader) else [s]  # group members fade with the leader
         info = s.status or {}
@@ -386,20 +415,37 @@ def tick(cfg, speakers):
         if playing_allowed and st not in ("play", "load"):
             if now < RETRY_AFTER.get(s.ip, 0):
                 continue  # last attempt failed; don't hammer the speaker every few seconds
-            log(f"{s} is '{st or 'idle'}', starting {SOURCES.get(cfg.get('source', 'stream'), 'stream').lower()} (fade in)")
-            started = fade_in(cfg, s, members, stream)
+            log(f"{s} is '{st or 'idle'}', starting {SOURCES.get(source, source).lower()} (fade in)")
+            started = fade_in(cfg, s, members, stream, source)
             if started:
                 log(f"{s} playing from {'the USB drive' if started == 'usb' else 'the internet stream'}")
-                ours[s.ip], playing_src[s.ip] = True, started
-                for m in members:  # so /api/status says "playing" now, not at the next poll
-                    m.status = dict(m.status or {}, status="play", mode="10" if started == "stream" else "11")
-                    ours[m.ip] = True
+                mark_started(s, members, started)
                 RETRY_AFTER.pop(s.ip, None)
             else:
                 RETRY_AFTER[s.ip] = now + 60
             save_state()
+        elif (playing_allowed and st == "play" and ours.get(s.ip) and kind
+              and playing_src.get(s.ip) != kind and now >= SWITCH_AFTER.get(s.ip, 0)):
+            # Hype pressed while the radio plays, or Radio while hype plays: fade out, switch, fade in.
+            log(f"{s} switching to {'the USB drive' if kind == 'usb' else 'the internet stream'} (fade out, fade in)")
+            STATE["switching"] = True
+            try:
+                fade_out(cfg, s, members)
+                started = fade_in(cfg, s, members, stream, source)
+            finally:
+                STATE["switching"] = False
+            if started:
+                mark_started(s, members, started)
+                if started != kind:  # e.g. Radio pressed with no internet, so the USB backup played
+                    SWITCH_AFTER[s.ip] = now + 300
+            else:
+                ours[s.ip] = False
+                for m in members:
+                    m.status = dict(m.status or {}, status="stop")
+                SWITCH_AFTER[s.ip] = now + 60
+            save_state()
         elif (playing_allowed and st == "play" and ours.get(s.ip) and playing_src.get(s.ip) == "usb"
-              and cfg.get("source") == "stream_usb" and now >= RETRY_AFTER.get(s.ip, 0)):
+              and kind != "usb" and cfg.get("source") == "stream_usb" and now >= RETRY_AFTER.get(s.ip, 0)):
             # On the USB backup: every few minutes, go back to the stream once the internet is back.
             RETRY_AFTER[s.ip] = now + 300
             if internet_up(s.ip):
@@ -610,7 +656,8 @@ def home_page(cfg, speakers):
 <p class="sub">{e('USB drive' if cfg.get('source') == 'usb' else (cfg.get('stream_name') or cfg['stream_url']))}{' · USB backup' if cfg.get('source') == 'stream_usb' else ''}</p>
 <div class="card"><div class="state {'on' if play else 'off'}">{e(reason)}</div><ul>{rows}</ul></div>
 <div class="card">
-<form method="post" action="/on?h=2"><button class="go">Play now for 2 hours</button></form>
+<form method="post" action="/radio?h=2"><button class="go">Play radio for 2 hours</button></form>
+<form method="post" action="/hype?h=2"><button class="go">Play hype (USB drive) for 2 hours</button></form>
 <form method="post" action="/on?h=6"><button class="go">Play now for 6 hours</button></form>
 <form method="post" action="/off"><button class="stop">Stop for the rest of today</button></form>
 <form method="post" action="/schedule"><button>Back to normal schedule</button></form>
@@ -756,23 +803,37 @@ def make_handler():
     return Handler
 
 
-API_COMMANDS = ["/api/status", "/api/play?h=2", "/api/stop", "/api/toggle?h=2", "/api/schedule"]
+API_COMMANDS = ["/api/status", "/api/play?h=2", "/api/radio?h=2", "/api/hype?h=2", "/api/stop",
+                "/api/toggle?h=2", "/api/schedule"]
 
 
-def control(path, query, source):
+def control(path, query, caller):
     """Applies a Play/Stop/Schedule command. Returns False for an unknown path.
-    /on and /play: play now for h hours (default 2). /off and /stop: stop until midnight.
+    /on and /play: play now for h hours (default 2); add source=usb or source=stream to pick one.
+    /radio: play the internet stream. /hype: play the USB drive only.
+    /off and /stop: stop until midnight.
     /toggle: stop if music should be playing now, otherwise play for h hours. /schedule: back to normal."""
     now = dt.datetime.now()
+    params = urllib.parse.parse_qs(query)
     if path == "/toggle":
         path = "/off" if should_play(CFG, now)[0] else "/on"
+    source = {"/hype": "usb", "/radio": "stream"}.get(path) or params.get("source", [None])[0]
+    if source in ("hype",):
+        source = "usb"
+    if source in ("radio",):
+        source = "stream"
+    if path in ("/hype", "/radio"):
+        path = "/play"
     try:
-        hours = min(max(float(urllib.parse.parse_qs(query).get("h", ["2"])[0]), 0.1), 24)
+        hours = min(max(float(params.get("h", ["2"])[0]), 0.1), 24)
     except ValueError:
         hours = 2
     with LOCK:
         if path in ("/on", "/play"):
             STATE["override"] = {"mode": "on", "until": (now + dt.timedelta(hours=hours)).isoformat(timespec="seconds")}
+            if source in ("usb", "stream"):
+                STATE["override"]["source"] = source
+            SWITCH_AFTER.clear()  # a fresh press always gets a fresh try
         elif path in ("/off", "/stop"):
             midnight = (now + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
             STATE["override"] = {"mode": "off", "until": midnight.isoformat(timespec="seconds")}
@@ -781,7 +842,7 @@ def control(path, query, source):
         else:
             return False
         save_state()
-    log(f"{source}: {path} -> override={STATE['override']}")
+    log(f"{caller}: {path} -> override={STATE['override']}")
     WAKE.set()
     return True
 
@@ -798,14 +859,22 @@ def status_json():
     playing = any(x["playing"] for x in speakers)
     online = any(x["online"] for x in speakers)
     # playing/stopped are settled; starting/stopping mean a fade (or a speaker's start-up) is under way.
+    kind = wanted_kind()
+    now_src = next((x["source"] for x in speakers if x["playing"]), None)  # "stream" or "usb"
     if not online:
         state = "offline"
+    elif STATE.get("switching") and play:
+        state = "switching"
     elif playing:
         state = "playing" if play else "stopping"
     else:
         state = "starting" if play else "stopped"
-    return {"state": state, "should_play": play, "reason": reason, "override": ov["mode"] if ov else "none",
-            "playing": playing,
+    if kind and state == "playing" and now_src != kind and not SWITCH_AFTER:
+        state = "switching"  # the button was just pressed; the next tick starts the switch
+    # requested: which source a Play/Hype/Radio press asked for, else what Settings will use.
+    requested = kind or ("usb" if CFG.get("source") == "usb" else "stream")
+    return {"state": state, "source": now_src, "requested": requested, "should_play": play, "reason": reason,
+            "override": ov["mode"] if ov else "none", "playing": playing,
             "speakers_online": sum(x["online"] for x in speakers), "speakers": speakers}
 
 

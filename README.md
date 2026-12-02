@@ -39,7 +39,9 @@ the current status as JSON.
 
 | Command | What it does |
 |---|---|
-| `/api/play?h=2` | Play now for `h` hours (default 2, up to 24) |
+| `/api/play?h=2` | Play now for `h` hours (default 2, up to 24), using the source set in Settings |
+| `/api/radio?h=2` | Play the internet radio (with the USB backup if Settings has it) |
+| `/api/hype?h=2` | Play the USB drive ("hype" music) only |
 | `/api/stop` | Stop for the rest of today |
 | `/api/toggle?h=2` | Stop if music should be playing now, otherwise play for `h` hours |
 | `/api/schedule` | Back to the normal schedule |
@@ -64,9 +66,24 @@ off takes effect when they come on, as long as the override hasn't run out.
  "playing": true, "speakers_online": 2, "speakers": [{"name": "Foyer", "online": true, "playing": true, "source": "stream"}]}
 ```
 
-`state` is the one to show on a button: `starting` (Play pressed, fading in), `playing`,
-`stopping` (Stop pressed, fading out), `stopped`, or `offline` (no speaker reachable).
-`should_play` is what the app wants (schedule or override); `override` is `on`, `off` or `none`.
+`state` is the one to show on a button:
+
+| State | Meaning |
+|---|---|
+| `starting` | Play pressed, fading in |
+| `playing` | Music is playing |
+| `switching` | Radio and Hype changing over: fade out, switch, fade in |
+| `stopping` | Stop pressed, fading out |
+| `stopped` | Nothing is playing |
+| `offline` | No speaker can be reached |
+
+`source` is what is playing now (`stream` or `usb`). `requested` is what was asked for: the
+last Radio or Hype press, or else Settings. `should_play` is what the app wants (schedule or
+override). `override` is `on`, `off` or `none`.
+
+**Switching between Radio and Hype:** pressing one while the other plays fades out,
+switches source, and fades back in. A true crossfade isn't possible, because each speaker
+plays one source at a time.
 
 **Companion setup used at Field of Grace** (page 6, buttons 1/5–1/7):
 
@@ -89,9 +106,18 @@ Settings → Music → **Play from** has three choices:
   5 minutes it checks whether the internet is back, and if so fades back to the station.
 - **USB drive only**
 
-Put the music in a folder called `music` on a FAT32 or exFAT flash drive, plugged into the
-**first** speaker in the list (the group leader); the others play it in sync. The speaker
+Put the music in a folder called `music` on a FAT32 or exFAT flash drive. The speaker
 indexes every song on the drive, so keep only the music you want on it.
+
+**The master speaker:** the **first** speaker on the Settings page leads the group. Only the
+master is told what to play. It shuffles its own drive, and the other speakers play what
+the master sends them, so everyone hears the same track.
+
+**A drive in every speaker:** give each speaker an identical drive anyway. If the master
+is offline, each speaker plays its own drive, though then they won't be on the same track.
+
+**The Hype button** (`/api/hype`) plays the drive even when the internet is fine. **Radio**
+or **Back to schedule** returns to the stream.
 
 **Without the server at all:** short-press the speaker's mode button to step through its
 inputs to USB. Long-press is standby.
