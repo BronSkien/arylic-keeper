@@ -250,7 +250,7 @@ def play_usb(cfg, ip):
     send(ip, "setPlayerCmd:playLocalList:1")
     time.sleep(1)
     send(ip, f"setPlayerCmd:loopmode:{2 if cfg.get('usb_shuffle', True) else 0}")  # 2 shuffle+repeat, 0 repeat all
-    return wait_playing(ip, 8)
+    return wait_playing(ip, 25)  # a freshly plugged-in drive takes a while to be read
 
 
 def wanted_kind():
@@ -423,6 +423,15 @@ def tick(cfg, speakers):
                 RETRY_AFTER.pop(s.ip, None)
             else:
                 RETRY_AFTER[s.ip] = now + 60
+            save_state()
+        elif playing_allowed and st == "play" and not ours.get(s.ip) and info.get("mode") in ("10", "11"):
+            # Our stream (mode 10) or the USB drive (mode 11) is playing, but we didn't record starting
+            # it: a slow drive that began after we stopped waiting, or a restart of this app. Claim it,
+            # so the status and the buttons show it as playing and Stop can fade it out.
+            started = "usb" if info.get("mode") == "11" else "stream"
+            log(f"{s} is playing {'the USB drive' if started == 'usb' else 'the internet stream'}; treating it as ours")
+            mark_started(s, members, started)
+            RETRY_AFTER.pop(s.ip, None)
             save_state()
         elif (playing_allowed and st == "play" and ours.get(s.ip) and kind
               and playing_src.get(s.ip) != kind and now >= SWITCH_AFTER.get(s.ip, 0)):
