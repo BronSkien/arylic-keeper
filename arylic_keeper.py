@@ -505,6 +505,42 @@ input[type=text],input[type=number],input[type=time],input[type=url],select{widt
 .err{background:#fbe9e9;color:#7a1d1d;border:1px solid #e9b8b8;border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:15px}
 .ok{background:#e7f4ec;color:#1b5e3b;border:1px solid #b9dcc7;border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:15px}
 @media (prefers-color-scheme:dark){.err{background:#3a1f1f;color:#f3c4c4;border-color:#5a2c2c}.ok{background:#1d3327;color:#bfe6cd;border-color:#2c5240}}
+.help details{border-top:1px solid var(--line);padding:10px 0} .help details:first-of-type{border-top:0}
+.help summary{cursor:pointer;font-weight:600;font-size:16px}
+.help ol{margin:8px 0 0;padding-left:22px;font-size:15px;color:var(--ink)} .help ol li{display:list-item;border:0;padding:3px 0}
+"""
+
+TROUBLESHOOTING = """
+<details{open_offline}><summary>A speaker says “offline”</summary><ol>
+<li>Check it's plugged in and has power. After plugging it in, give it about a minute to start up and join the Wi-Fi.</li>
+<li>Make sure it's on the <b>church Wi-Fi</b>, not the guest network or someone's home Wi-Fi. If it was moved or reset, reconnect it with the Arylic <b>4Stream</b> app.</li>
+<li>Check its IP address in the 4Stream app (the speaker's device info) matches the one on the <a href="/settings">Settings</a> page. If it changed, fix it there and ask whoever runs the router to reserve that address.</li>
+</ol></details>
+<details><summary>Speakers are online but nothing is playing</summary><ol>
+<li>Read the line at the top of this page. Outside the schedule it says so: press <b>Play now</b>.</li>
+<li>If it says stopped for today, press <b>Back to normal schedule</b> (or <b>Play now</b>).</li>
+<li>Check the church internet: can your phone load a website on the church Wi-Fi? With USB backup turned on, the speakers switch to the USB drive within about 15 seconds. With no drive plugged in, there's nothing to play.</li>
+<li>If the volume was turned down on the speaker or in the app, unplug the speaker for 10 seconds and plug it back in. It comes back at the volume set on the Settings page.</li>
+</ol></details>
+<details><summary>Only one speaker is playing, or they're out of sync</summary><ol>
+<li>Both speakers have to show online above. The first speaker on the Settings page leads, and the others join it automatically.</li>
+<li>Unplug the one that's wrong for 10 seconds and plug it back in. It rejoins within about 30 seconds.</li>
+</ol></details>
+<details><summary>The USB drive won't play</summary><ol>
+<li>The music must be in a folder called <b>music</b> on a FAT32 or exFAT flash drive.</li>
+<li>Plug the drive into the <b>first</b> speaker on the Settings page (the leader), then give it a minute to read the drive.</li>
+<li>On the Settings page, check <b>Play from</b> is set to use the USB drive.</li>
+</ol></details>
+<details><summary>Music starts or stops at the wrong time</summary><ol>
+<li>Check the schedule on the <a href="/settings">Settings</a> page. Times are US Eastern.</li>
+<li>A <b>Play now</b> or <b>Stop for today</b> press overrides the schedule until it runs out. Press <b>Back to normal schedule</b> to clear it.</li>
+</ol></details>
+<details><summary>Nothing above helped</summary><ol>
+<li>Your phone or laptop has to be on the church network to reach this page and for its buttons to work.</li>
+<li>Restart the <b>Foyer Music</b> app from the ZimaOS dashboard. Settings are kept.</li>
+<li>Unplug both speakers for 10 seconds, then plug them back in.</li>
+<li>Without this server at all: short-press the round button on the speaker to step through its inputs, for example to USB.</li>
+</ol></details>
 """
 
 
@@ -535,7 +571,8 @@ def home_page(cfg, speakers):
 <form method="post" action="/off"><button class="stop">Stop for the rest of today</button></form>
 <form method="post" action="/schedule"><button>Back to normal schedule</button></form>
 </div>
-<p class="hint">Normal schedule: {e(schedule_text(cfg))}. Changes take effect within a few seconds.</p>""")
+<p class="hint">Normal schedule: {e(schedule_text(cfg))}. Changes take effect within a few seconds.</p>
+<div class="card help"><h2>Troubleshooting</h2>{TROUBLESHOOTING.replace('{open_offline}', ' open' if any(not s.online for s in speakers) else '')}</div>""")
 
 
 def settings_page(cfg, errors=(), saved=False):
