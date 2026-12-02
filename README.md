@@ -32,6 +32,42 @@ speakers**; two copies would fight over them.
 
 Speaker settings are not affected by updates.
 
+## Bitfocus Companion (Stream Deck buttons at front of house)
+
+The app has a small HTTP API. Every command works as a plain GET or POST and answers with
+the current status as JSON.
+
+| Command | What it does |
+|---|---|
+| `/api/play?h=2` | Play now for `h` hours (default 2, up to 24) |
+| `/api/stop` | Stop for the rest of today |
+| `/api/toggle?h=2` | Stop if music should be playing now, otherwise play for `h` hours |
+| `/api/schedule` | Back to the normal schedule |
+| `/api/status` | Status only, changes nothing |
+
+**Setup in Companion:**
+
+1. Connections → add **Generic: HTTP Requests**. Set the base URL to the Zima box,
+   for example `http://192.168.5.204:8090`.
+2. Make a button, add the action **GET**, and set its URL to the command, for example
+   `/api/play?h=2`. Make one button per command you want: Play, Stop, Back to schedule.
+   Or use a single `/api/toggle` button.
+
+The computer running Companion has to be on the church network and able to reach the Zima
+box. The speakers only play if they're plugged in and online; a Play press while they're
+off takes effect when they come on, as long as the override hasn't run out.
+
+`/api/status` returns, for example:
+
+```json
+{"should_play": true, "reason": "Manual on until Sun 1:30 PM", "override": "on",
+ "playing": true, "speakers_online": 2, "speakers": [{"name": "Foyer", "online": true, "playing": true, "source": "stream"}]}
+```
+
+`should_play` is what the app wants (schedule or override); `playing` is whether a speaker
+is actually playing our music. To colour a button by status, have Companion poll
+`/api/status` and read `playing` (the Generic HTTP module's JSON options vary by version).
+
 ## USB drive backup
 
 Settings → Music → **Play from** has three choices:

@@ -668,6 +668,8 @@ def make_handler():
                 self.reply(settings_page(CFG, saved="saved" in u.query))
             elif u.path == "/":
                 self.reply(home_page(CFG, SPEAKERS))
+            elif u.path.startswith("/api/"):
+                self.api(u)
             else:
                 self.reply(page("Not found", "<p>Not found. <a href='/'>Home</a></p>"), 404)
 
@@ -686,24 +688,72 @@ def make_handler():
                 WAKE.set()
                 return self.redirect("/settings?saved=1")
 
-            now = dt.datetime.now()
-            with LOCK:
-                if u.path == "/on":
-                    hours = float(urllib.parse.parse_qs(u.query).get("h", ["2"])[0])
-                    STATE["override"] = {"mode": "on", "until": (now + dt.timedelta(hours=hours)).isoformat(timespec="seconds")}
-                elif u.path == "/off":
-                    midnight = (now + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-                    STATE["override"] = {"mode": "off", "until": midnight.isoformat(timespec="seconds")}
-                elif u.path == "/schedule":
-                    STATE["override"] = None
-                else:
-                    return self.reply(page("Not found", "<p>Not found.</p>"), 404)
-                save_state()
-            log(f"control page: {u.path} -> override={STATE['override']}")
-            WAKE.set()
+            if u.path.startswith("/api/"):
+                return self.api(u)
+            if not control(u.path, u.query, "control page"):
+                return self.reply(page("Not found", "<p>Not found.</p>"), 404)
             self.redirect("/")
 
+        def api(self, u):
+            """Plain-HTTP API for Bitfocus Companion and similar: GET or POST, JSON back."""
+            if u.path != "/api/status" and not control(u.path[4:], u.query, "api"):
+                return self.reply_json({"error": "unknown command", "commands": API_COMMANDS}, 404)
+            self.reply_json(status_json())
+
+        def reply_json(self, obj, code=200):
+            data = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
     return Handler
+
+
+API_COMMANDS = ["/api/status", "/api/play?h=2", "/api/stop", "/api/toggle?h=2", "/api/schedule"]
+
+
+def control(path, query, source):
+    """Applies a Play/Stop/Schedule command. Returns False for an unknown path.
+    /on and /play: play now for h hours (default 2). /off and /stop: stop until midnight.
+    /toggle: stop if music should be playing now, otherwise play for h hours. /schedule: back to normal."""
+    now = dt.datetime.now()
+    if path == "/toggle":
+        path = "/off" if should_play(CFG, now)[0] else "/on"
+    try:
+        hours = min(max(float(urllib.parse.parse_qs(query).get("h", ["2"])[0]), 0.1), 24)
+    except ValueError:
+        hours = 2
+    with LOCK:
+        if path in ("/on", "/play"):
+            STATE["override"] = {"mode": "on", "until": (now + dt.timedelta(hours=hours)).isoformat(timespec="seconds")}
+        elif path in ("/off", "/stop"):
+            midnight = (now + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            STATE["override"] = {"mode": "off", "until": midnight.isoformat(timespec="seconds")}
+        elif path == "/schedule":
+            STATE["override"] = None
+        else:
+            return False
+        save_state()
+    log(f"{source}: {path} -> override={STATE['override']}")
+    WAKE.set()
+    return True
+
+
+def status_json():
+    play, reason = should_play(CFG)
+    ov = STATE.get("override")
+    speakers = []
+    for s in SPEAKERS:
+        st = (s.status or {}).get("status") if s.online else "offline"
+        speakers.append({"name": s.name, "ip": s.ip, "online": s.online,
+                         "playing": bool(s.online and st == "play" and STATE.get("ours", {}).get(s.ip)),
+                         "source": STATE.get("source_now", {}).get(s.ip)})
+    return {"should_play": play, "reason": reason, "override": ov["mode"] if ov else "none",
+            "playing": any(x["playing"] for x in speakers),
+            "speakers_online": sum(x["online"] for x in speakers), "speakers": speakers}
 
 
 def main():
