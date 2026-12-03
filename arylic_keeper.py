@@ -220,8 +220,10 @@ def wait_playing(ip, seconds):
     while time.time() < end:
         st = api(ip, "getPlayerStatus")
         if isinstance(st, dict) and st.get("status") == "play":
+            hush()  # playback starting can also restore the input's saved volume
             return True
-        time.sleep(0.5)
+        hush()
+        time.sleep(0.15 if QUIET else 0.5)  # check often while holding silent, to catch a volume jump fast
     return DRY_RUN
 
 
@@ -243,11 +245,24 @@ def internet_up(ip):
     return not (isinstance(info, dict) and info.get("internet") == "0")
 
 
+QUIET = set()  # speakers being started silently for a fade-in; held at volume 0 until the ramp
+
+
+def hush():
+    """Re-apply volume 0 to speakers being started for a fade-in. Changing input (radio <-> USB)
+    makes the speaker jump to that input's saved volume, which would blast before the fade."""
+    for ip in list(QUIET):
+        send(ip, "setPlayerCmd:vol:0")
+
+
 def play_usb(cfg, ip):
     """Switch to the USB drive and play its music, looping (shuffled if set)."""
     send(ip, "setPlayerCmd:switchmode:udisk")
+    hush()
     time.sleep(1.5)
+    hush()
     send(ip, "setPlayerCmd:playLocalList:1")
+    hush()
     time.sleep(1)
     send(ip, f"setPlayerCmd:loopmode:{2 if cfg.get('usb_shuffle', True) else 0}")  # 2 shuffle+repeat, 0 repeat all
     return wait_playing(ip, 25)  # a freshly plugged-in drive takes a while to be read
@@ -277,6 +292,7 @@ def start_source(cfg, ip, stream, source=None):
             log(f"  speaker {ip} reports no internet, using the USB drive")
         else:
             send(ip, f"setPlayerCmd:play:{stream}")
+            hush()
             if wait_playing(ip, 12):
                 return "stream"
             log(f"  stream didn't start on {ip}" + (", trying the USB drive" if source == "stream_usb" else ""))
@@ -296,7 +312,15 @@ def fade_in(cfg, leader, members, stream, source=None):
     for s in members:
         PENDING_VOLUME.pop(s.ip, None)
         send(s.ip, "setPlayerCmd:vol:0" if secs > 0 else f"setPlayerCmd:vol:{int(s.volume or 50)}")
-    started = start_source(cfg, leader.ip, stream, source)
+    if secs > 0:
+        QUIET.update(s.ip for s in members)
+    try:
+        started = start_source(cfg, leader.ip, stream, source)
+        if started:
+            time.sleep(0.5)
+            hush()  # one last time, right before the ramp takes over
+    finally:
+        QUIET.clear()
     targets = [(s, 0, int(s.volume if s.volume is not None else 50)) for s in members]
     if started and secs > 0:
         ramp(targets, secs)
